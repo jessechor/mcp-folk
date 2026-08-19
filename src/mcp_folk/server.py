@@ -231,6 +231,7 @@ async def get_person_details(
         person = await client.get_person(person_id)
         return {
             "id": person.id,
+            "groups": [{"id": g.id, "name": g.name} for g in person.groups],
             "first_name": person.first_name,
             "last_name": person.last_name,
             "full_name": person.full_name,
@@ -441,7 +442,7 @@ async def find_people_in_group(
     status: str | None = None,
     custom_field: str | None = None,
     custom_value: str | None = None,
-    limit: int = 20,
+    limit: int = 50,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Find people in a group, optionally filtered by custom fields like Status.
@@ -454,7 +455,8 @@ async def find_people_in_group(
         status: Filter by "Status" custom field value (e.g., "Follow up 1", "Active", "Won")
         custom_field: Name of a different custom field to filter by
         custom_value: Value to match for the custom_field
-        limit: Maximum results to return (default 20, max 50)
+        limit: Maximum results to return (default 50, up to 500). Auto-paginated,
+            so this is a real cap, not a silent page-size cut.
 
     Returns:
         {
@@ -471,7 +473,7 @@ async def find_people_in_group(
     """
     client = get_client(ctx)
     try:
-        limit = min(max(limit, 1), 50)
+        limit = min(max(limit, 1), 500)
 
         # Resolve group name to ID
         groups = await client.list_groups(limit=100)
@@ -511,7 +513,7 @@ async def find_people_in_group(
         if custom_field and custom_value:
             filters[f"customFieldValues.{group_id}.{custom_field}"] = {"in": custom_value}
 
-        people = await client.list_people(limit=limit, filters=filters)
+        people, more_remaining = await client.list_people_all(max_items=limit, filters=filters)
 
         results = []
         for person in people:
@@ -540,7 +542,13 @@ async def find_people_in_group(
             "found": len(results) > 0,
             "people": results,
             "total": len(results),
+            "more_remaining": more_remaining,
             "group_name": group.name,
+            **(
+                {"warning": f"More than {limit} match; re-run with a higher limit."}
+                if more_remaining
+                else {}
+            ),
         }
     except FolkAPIError as e:
         if ctx:
@@ -661,6 +669,8 @@ async def add_person(
     phone: str | None = None,
     job_title: str | None = None,
     notes: str | None = None,
+    group_ids: list[str] | None = None,
+    custom_fields: dict[str, Any] | None = None,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Add a new person to the CRM.
@@ -672,6 +682,11 @@ async def add_person(
         phone: Phone number
         job_title: Job title or role
         notes: Initial notes about this person
+        group_ids: Folk group IDs to add this person to, e.g. ["grp_xxxxxxxx-..."].
+            Get them from list_groups. Without this the person is created in NO group
+            and will not appear in any group view.
+        custom_fields: Group-scoped custom field values, e.g. {"Status": "To contact"}.
+            Only meaningful alongside group_ids, since custom fields belong to a group.
 
     Returns:
         {"id": "...", "name": "...", "created": true}
@@ -688,6 +703,8 @@ async def add_person(
             phones=phones,
             job_title=job_title,
             description=notes,
+            group_ids=group_ids,
+            custom_fields=custom_fields,
         )
 
         full_name = f"{first_name} {last_name}".strip() if last_name else first_name
@@ -752,6 +769,8 @@ async def update_person(
     email: str | None = None,
     phone: str | None = None,
     job_title: str | None = None,
+    group_ids: list[str] | None = None,
+    custom_fields: dict[str, Any] | None = None,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Update an existing person's information.
@@ -766,6 +785,10 @@ async def update_person(
         email: New email (replaces existing)
         phone: New phone (replaces existing)
         job_title: New job title
+        group_ids: Folk group IDs this person should belong to. NOTE: this REPLACES
+            the person's existing group membership, so include every group they should
+            remain in, not just the new one.
+        custom_fields: Group-scoped custom field values, e.g. {"Status": "To contact"}.
 
     Returns:
         {"id": "...", "name": "...", "updated": true}
@@ -783,6 +806,8 @@ async def update_person(
             emails=emails,
             phones=phones,
             job_title=job_title,
+            group_ids=group_ids,
+            custom_fields=custom_fields,
         )
 
         full_name_parts = []
@@ -972,6 +997,61 @@ async def get_notes(
                 for note in notes
             ]
         }
+    except FolkAPIError as e:
+        if ctx:
+            ctx.error(f"API error: {e.message}")
+        raise
+
+
+@mcp.tool()
+async def update_note(
+    note_id: str,
+    content: str,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Correct an existing note by replacing its content.
+
+    IMPORTANT: get note_id from get_notes first. This REPLACES the whole note
+    body, so include everything worth keeping.
+
+    Args:
+        note_id: Exact Folk note ID (prefix + UUID format)
+        content: The full replacement content
+
+    Returns:
+        {"id": "...", "updated": true}
+    """
+    client = get_client(ctx)
+    try:
+        note = await client.update_note(note_id=note_id, content=content)
+        return {"id": note.id, "updated": True}
+    except FolkAPIError as e:
+        if ctx:
+            ctx.error(f"API error: {e.message}")
+        raise
+
+
+@mcp.tool()
+async def delete_note(
+    note_id: str,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Permanently delete a note. This cannot be undone.
+
+    IMPORTANT: get note_id from get_notes first and read the note before deleting.
+    Prefer update_note when a note is merely wrong rather than unwanted, so the
+    record keeps its history.
+
+    Args:
+        note_id: Exact Folk note ID (prefix + UUID format)
+
+    Returns:
+        {"id": "...", "deleted": true}
+    """
+    client = get_client(ctx)
+    try:
+        await client.delete_note(note_id)
+        return {"id": note_id, "deleted": True}
     except FolkAPIError as e:
         if ctx:
             ctx.error(f"API error: {e.message}")

@@ -3,6 +3,7 @@
 import os
 from datetime import UTC
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 from aiohttp import ClientError
@@ -208,6 +209,49 @@ class FolkClient:
         data = await self._request("GET", "/people", params=params)
         response = PersonListResponse(**data)
         return response.data.items
+
+    @staticmethod
+    def _cursor_from_link(next_link: str | None) -> str | None:
+        """Pull the cursor out of a pagination nextLink URL."""
+        if not next_link:
+            return None
+        cursors = parse_qs(urlparse(next_link).query).get("cursor")
+        return cursors[0] if cursors else None
+
+    async def list_people_all(
+        self,
+        max_items: int = 200,
+        combinator: str = "and",
+        filters: dict[str, Any] | None = None,
+        page_size: int = 50,
+    ) -> tuple[list[Person], bool]:
+        """Auto-paginate /people. Returns (items, more_remaining).
+
+        The single-page list_people() silently truncates at the page size, which
+        makes a partial result indistinguishable from a complete one. This follows
+        pagination.nextLink until max_items is reached or the data runs out, and
+        reports whether more rows were left behind.
+        """
+        out: list[Person] = []
+        cursor: str | None = None
+        while len(out) < max_items:
+            params: dict[str, Any] = {
+                "limit": min(page_size, max_items - len(out)),
+                "cursor": cursor,
+                "combinator": combinator,
+            }
+            if filters:
+                params.update(self._serialize_filters(filters))
+
+            data = await self._request("GET", "/people", params=params)
+            response = PersonListResponse(**data)
+            items = response.data.items
+            out.extend(items)
+
+            cursor = self._cursor_from_link(response.data.pagination.next_link)
+            if not items or not cursor:
+                return out, False
+        return out[:max_items], cursor is not None
 
     async def get_person(self, person_id: str) -> Person:
         """Get a specific person by ID."""

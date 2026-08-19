@@ -221,3 +221,103 @@ class TestCreateReminderIntegration:
                 assert expected_dtstart in body["recurrenceRule"], (
                     f"Failed for {trigger_time}: expected {expected_dtstart} in {body['recurrenceRule']}"
                 )
+
+
+class TestCursorPagination:
+    """Tests for auto-pagination helpers."""
+
+    def test_cursor_extracted_from_next_link(self) -> None:
+        """The cursor is pulled out of the nextLink query string."""
+        link = "https://api.folk.app/v1/people?limit=50&cursor=abc123&combinator=and"
+        assert FolkClient._cursor_from_link(link) == "abc123"
+
+    def test_cursor_is_none_without_next_link(self) -> None:
+        """No nextLink means no further pages."""
+        assert FolkClient._cursor_from_link(None) is None
+        assert FolkClient._cursor_from_link("") is None
+
+    def test_cursor_is_none_when_link_has_no_cursor(self) -> None:
+        """A nextLink lacking a cursor param yields None rather than raising."""
+        assert FolkClient._cursor_from_link("https://api.folk.app/v1/people?limit=50") is None
+
+    @pytest.mark.asyncio
+    async def test_list_people_all_follows_pages(self) -> None:
+        """Pages are followed until the cursor runs out, and more_remaining is False."""
+        client = FolkClient(api_key="test")
+        pages = [
+            {
+                "data": {
+                    "items": [{"id": "per_1"}, {"id": "per_2"}],
+                    "pagination": {"nextLink": "https://api.folk.app/v1/people?cursor=p2"},
+                }
+            },
+            {"data": {"items": [{"id": "per_3"}], "pagination": {"nextLink": None}}},
+        ]
+        with patch.object(client, "_request", new=AsyncMock(side_effect=pages)) as req:
+            people, more_remaining = await client.list_people_all(max_items=100)
+
+        assert [p.id for p in people] == ["per_1", "per_2", "per_3"]
+        assert more_remaining is False
+        assert req.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_list_people_all_reports_more_remaining(self) -> None:
+        """Hitting max_items with a cursor still pending reports more_remaining."""
+        client = FolkClient(api_key="test")
+        page = {
+            "data": {
+                "items": [{"id": "per_1"}, {"id": "per_2"}],
+                "pagination": {"nextLink": "https://api.folk.app/v1/people?cursor=p2"},
+            }
+        }
+        with patch.object(client, "_request", new=AsyncMock(return_value=page)):
+            people, more_remaining = await client.list_people_all(max_items=2)
+
+        assert len(people) == 2
+        assert more_remaining is True
+
+    @pytest.mark.asyncio
+    async def test_list_people_all_stops_on_empty_page(self) -> None:
+        """An empty page terminates the loop instead of spinning."""
+        client = FolkClient(api_key="test")
+        page = {
+            "data": {
+                "items": [],
+                "pagination": {"nextLink": "https://api.folk.app/v1/people?cursor=p2"},
+            }
+        }
+        with patch.object(client, "_request", new=AsyncMock(return_value=page)) as req:
+            people, more_remaining = await client.list_people_all(max_items=50)
+
+        assert people == []
+        assert more_remaining is False
+        assert req.await_count == 1
+
+
+class TestPersonGroupAndCustomFields:
+    """Tests that group and custom-field payloads reach the API body."""
+
+    @pytest.mark.asyncio
+    async def test_create_person_sends_group_ids(self) -> None:
+        client = FolkClient(api_key="test")
+        resp = {"data": {"id": "per_1"}}
+        with patch.object(client, "_request", new=AsyncMock(return_value=resp)) as req:
+            await client.create_person(
+                first_name="Ada",
+                group_ids=["grp_1"],
+                custom_fields={"grp_1": {"Status": "To contact"}},
+            )
+
+        body = req.await_args.kwargs["json_data"]
+        assert body["groupIds"] == ["grp_1"]
+        assert body["customFieldValues"] == {"grp_1": {"Status": "To contact"}}
+
+    @pytest.mark.asyncio
+    async def test_update_person_sends_group_ids(self) -> None:
+        client = FolkClient(api_key="test")
+        resp = {"data": {"id": "per_1"}}
+        with patch.object(client, "_request", new=AsyncMock(return_value=resp)) as req:
+            await client.update_person(person_id="per_1", group_ids=["grp_1", "grp_2"])
+
+        body = req.await_args.kwargs["json_data"]
+        assert body["groupIds"] == ["grp_1", "grp_2"]
