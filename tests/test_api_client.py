@@ -309,7 +309,7 @@ class TestPersonGroupAndCustomFields:
             )
 
         body = req.await_args.kwargs["json_data"]
-        assert body["groupIds"] == ["grp_1"]
+        assert body["groups"] == [{"id": "grp_1"}]
         assert body["customFieldValues"] == {"grp_1": {"Status": "To contact"}}
 
     @pytest.mark.asyncio
@@ -320,4 +320,4 @@ class TestPersonGroupAndCustomFields:
             await client.update_person(person_id="per_1", group_ids=["grp_1", "grp_2"])
 
         body = req.await_args.kwargs["json_data"]
-        assert body["groupIds"] == ["grp_1", "grp_2"]
+        assert body["groups"] == [{"id": "grp_1"}, {"id": "grp_2"}]

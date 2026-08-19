@@ -3,7 +3,6 @@
 import os
 from datetime import UTC
 from typing import Any
-from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 from aiohttp import ClientError
@@ -215,8 +214,9 @@ class FolkClient:
         """Pull the cursor out of a pagination nextLink URL."""
         if not next_link:
             return None
-        cursors = parse_qs(urlparse(next_link).query).get("cursor")
-        return cursors[0] if cursors else None
+        from urllib.parse import parse_qs, urlparse
+
+        return (parse_qs(urlparse(next_link).query).get("cursor") or [None])[0]
 
     async def list_people_all(
         self,
@@ -287,9 +287,9 @@ class FolkClient:
         if description:
             body["description"] = description
         if group_ids:
-            body["groupIds"] = group_ids
+            body["groups"] = [{"id": gid} for gid in group_ids]
         if company_ids:
-            body["companyIds"] = company_ids
+            body["companies"] = [{"id": cid} for cid in company_ids]
         if custom_fields:
             body["customFieldValues"] = custom_fields
 
@@ -326,9 +326,9 @@ class FolkClient:
         if description is not None:
             body["description"] = description
         if group_ids is not None:
-            body["groupIds"] = group_ids
+            body["groups"] = [{"id": gid} for gid in group_ids]
         if company_ids is not None:
-            body["companyIds"] = company_ids
+            body["companies"] = [{"id": cid} for cid in company_ids]
         if custom_fields is not None:
             body["customFieldValues"] = custom_fields
 
