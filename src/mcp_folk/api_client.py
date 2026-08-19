@@ -3,6 +3,7 @@
 import os
 from datetime import UTC
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 from aiohttp import ClientError
@@ -214,9 +215,9 @@ class FolkClient:
         """Pull the cursor out of a pagination nextLink URL."""
         if not next_link:
             return None
-        from urllib.parse import parse_qs, urlparse
 
-        return (parse_qs(urlparse(next_link).query).get("cursor") or [None])[0]
+        cursors = parse_qs(urlparse(next_link).query).get("cursor")
+        return cursors[0] if cursors else None
 
     async def list_people_all(
         self,
